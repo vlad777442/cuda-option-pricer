@@ -1,0 +1,17 @@
+# Build outputs (make, make sass)
+pricer
+cpu_test
+pricer.sass
+*.o
+
+# Nsight profiles from scripts/profile.sh (large binary reports)
+profiles/
+*.ncu-rep
+*.nsys-rep
+*.qdrep
+*.sqlite
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
