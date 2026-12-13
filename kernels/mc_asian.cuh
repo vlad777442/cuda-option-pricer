@@ -1,7 +1,7 @@
 #pragma once
 // Monte Carlo Asian call: payoff = max(average price over p.steps dates - K, 0).
 // The arithmetic average has no closed form; the geometric average does
-// (cpu::geometric_asian_call), which is how you check the GPU path math.
+// (cpu::geometric_asian_call), which is used to validate the GPU path math.
 //
 // Per step dt = T / steps:  log S += (r - sigma^2/2) dt + sigma sqrt(dt) Z
 //
@@ -9,7 +9,7 @@
 //   A. On the fly: each thread walks its path keeping running sums. Paths never touch memory.
 //   B. Stored paths: one kernel writes every price to a matrix, then a second kernel reads
 //      it back and computes payoffs. That is slower, but it is what Longstaff-Schwartz (American
-//      options) needs, and it lets you study memory layout.
+//      options) needs, and it exposes the effect of memory layout (time- vs path-major).
 #include "../common/params.h"
 #include "device_math.cuh"
 

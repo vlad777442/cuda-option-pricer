@@ -12,13 +12,12 @@
 #include "../common/params.h"
 #include "device_math.cuh"
 
+// Prices one option. Shared by both kernels, so they differ only in memory layout.
+// Constants are written as Real(0.5) so the FP32 path never promotes to double
+// (check with: cuobjdump -sass pricer | grep -c DMUL).
 template <typename Real>
 __device__ __forceinline__ void bs_one(const Real S, const Real K, const Real T, const Real r, const Real sigma,
                             Real& call, Real& put) {
-  // TODO(you): implement the math above with d_log / d_sqrt / d_exp / d_normcdf.
-  //   Write constants as Real(0.5) so FP32 doesn't silently promote to double.
-  //   Then grep the SASS for DADD/DMUL instructions to check:
-  //   cuobjdump -sass pricer | grep -c DMUL
   const Real sqT = d_sqrt(T);
   const Real vsT = sigma * sqT;
   const Real d1 = (d_log(S / K) + (r + Real(0.5) * sigma * sigma) * T) / vsT;
@@ -27,39 +26,31 @@ __device__ __forceinline__ void bs_one(const Real S, const Real K, const Real T,
   call = S * d_normcdf(d1) - disc * d_normcdf(d2);
   put = disc * d_normcdf(-d2) - S * d_normcdf(-d1);
 }
+
 // Array-of-structs version: in[i] = {S, K, T, r, sigma}, out[i] = {call, put}.
+// Neighbouring threads read addresses 20 B apart (FP32), so a single load of field S is not
+// coalesced. Every field of the record is used, though, and L1 absorbs most of the penalty:
+// on the RTX A4500 this kernel matches the SoA one (see the results table).
 template <typename Real>
 __global__ void bs_aos_kernel(const OptionAoS<Real>* __restrict__ in,
                               ResultAoS<Real>* __restrict__ out, int n) {
-  // TODO(you):
-  //   - Grid-stride loop: for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n;
-  //                            i += blockDim.x * gridDim.x)
-  //   - Load in[i], compute d1 and d2 with d_log / d_sqrt / d_exp / d_normcdf, store out[i].
-  //   - Write constants as Real(0.5) so FP32 doesn't silently promote to double.
-  //     Then grep the SASS for DADD/DMUL instructions to check:
-  //     cuobjdump -sass pricer | grep -c DMUL
-  //
-  // Prediction to test with ncu: neighbouring threads read addresses 20 B apart, so a single
-  // load of field S is not coalesced. But every field gets used and L1 may absorb most of the
-  // penalty. A small AoS/SoA gap is still a real finding.
-  // Read "sectors per request" and L1 hit rate before deciding why.
+  // Grid-stride loop: correct for any grid size.
   for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
     const OptionAoS<Real> opt = in[i];
     ResultAoS<Real> res;
     bs_one(opt.S, opt.K, opt.T, opt.r, opt.sigma, res.call, res.put);
     out[i] = res;
   }
-                          
 }
 
 // Struct-of-arrays version: one contiguous array per field.
+// Thread i reads S[i], K[i], ..., so each warp-wide load is one contiguous 128 B chunk (FP32),
+// which is perfectly coalesced.
 template <typename Real>
 __global__ void bs_soa_kernel(const Real* __restrict__ S, const Real* __restrict__ K,
                               const Real* __restrict__ T, const Real* __restrict__ r,
                               const Real* __restrict__ sigma, Real* __restrict__ call,
                               Real* __restrict__ put, int n) {
-  // TODO(you): same math. Thread i reads S[i], K[i], ..., so each warp-wide load is one
-  // contiguous 128 B chunk (FP32), which is perfectly coalesced.
   for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
     Real c, p;
     bs_one(S[i], K[i], T[i], r[i], sigma[i], c, p);

@@ -33,16 +33,15 @@ struct Normal<double> {
 };
 
 // ---------------------------------------------------------------------------
-// Reductions. Write these yourself. Be able to write them from memory: they
-// are the most likely CUDA live-coding question.
+// Reductions. Every Monte Carlo kernel ends with a per-thread partial sum; these
+// combine them so that only one atomicAdd per block reaches global memory.
 // ---------------------------------------------------------------------------
 
 // Sums v across the 32 lanes of a warp. Afterwards, lane 0 holds the warp's total.
+// Five shuffle steps (offset 16, 8, 4, 2, 1) move values register to register, so no
+// shared memory or __syncthreads is needed. The full mask means all 32 lanes take part.
 template <typename T>
 __device__ __forceinline__ T warp_reduce_sum(T v) {
-  // TODO(you): five steps of __shfl_down_sync(0xffffffff, v, offset), offset = 16, 8, 4, 2, 1.
-  //   Be ready to explain: no shared memory or __syncthreads needed inside a warp,
-  //   and what the mask means.
   #pragma unroll
   for (int offset = 16; offset > 0; offset /= 2) {
     v += __shfl_down_sync(0xffffffffu, v, offset);
@@ -52,15 +51,12 @@ __device__ __forceinline__ T warp_reduce_sum(T v) {
 
 // Sums v across the whole block. The result is valid in threadIdx.x == 0 only.
 // Assumes blockDim.x is a multiple of 32 and at most 1024.
+//   1. Each warp reduces its values; lane 0 writes the warp total to partial[warp].
+//   2. Warp 0 reduces the (at most 32) warp totals.
+// The first __syncthreads() makes back-to-back calls safe: the kernels call this 2-4 times
+// in a row, and `partial` must not be overwritten while warp 0 is still reading it.
 template <typename T>
 __device__ __forceinline__ T block_reduce_sum(T v) {
-  // TODO(you):
-  //   1. v = warp_reduce_sum(v)
-  //   2. lane 0 of each warp writes its total to  __shared__ T partial[32]  (index = warp id)
-  //   3. __syncthreads()
-  //   4. warp 0 loads partial[lane] (0 if lane >= number of warps) and calls warp_reduce_sum again
-  //   Watch out: if this function is called twice in a row, the second call reuses `partial`.
-  //   You need a __syncthreads() so the first call's readers finish before it is overwritten.
   __shared__ T partial[32];
   const int lane = threadIdx.x % 32;
   const int warp = threadIdx.x >> 5;

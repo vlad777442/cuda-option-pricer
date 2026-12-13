@@ -1,6 +1,6 @@
 #pragma once
 // CPU reference pricers. They are the ground truth for validation and the
-// baseline for every speedup you report. Everything is computed in double.
+// baseline for every reported speedup. Everything is computed in double.
 #include <algorithm>
 #include <cmath>
 #include <thread>

@@ -6,9 +6,9 @@
 #include "device_math.cuh"
 
 // Gives thread tid its own independent random stream: same seed, subsequence = offset + tid.
-// This kernel is provided. Time it on its own; XORWOW vs Philox is one of your experiments.
-// (XORWOW's curand_init has to skip ahead to each subsequence, which is expensive.
-// Philox is counter-based, so jumping ahead costs almost nothing.)
+// It is timed separately in the XORWOW vs Philox experiment: XORWOW's curand_init has to
+// skip ahead to each subsequence, which is expensive; Philox is counter-based, so jumping
+// ahead costs almost nothing.
 template <typename State>
 __global__ void rng_init_kernel(State* states, unsigned long long seed,
                                 unsigned long long subseq_offset, int n) {
@@ -28,20 +28,13 @@ __global__ void rng_init_kernel(State* states, unsigned long long seed,
 template <typename Real, typename Acc, typename State>
 __global__ void mc_european_kernel(MCParams<Real> p, State* states, int paths_per_thread,
                                    double* d_sum, double* d_sumsq) {
-  // TODO(you):
-  //   1. tid = global thread index. Copy states[tid] into a local variable so it lives in
-  //      registers; working on states[tid] directly hits global memory on every draw.
-  //   2. drift = (r - sigma^2/2) T and vol = sigma sqrt(T), computed once and outside the loop.
-  //   3. Loop paths_per_thread times:
-  //        Z = Normal<Real>::draw(&local);  ST = S0 * d_exp(drift + vol * Z);
-  //        pay = d_max(ST - K, Real(0));    acc += pay;  acc2 += pay * pay;   (acc is type Acc)
-  //   4. Write the local state back to states[tid] so the next launch continues the stream.
-  //   5. Reduce acc and acc2 over the block with block_reduce_sum, then thread 0 calls
-  //      atomicAdd(d_sum, (double)total) and atomicAdd(d_sumsq, ...).
-  //      That is one atomic per block, not per thread. Be ready to explain why.
+  // The host launches exactly one thread per RNG state, so no bounds check is needed
+  // (and none must be added: every thread has to reach block_reduce_sum).
   const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  // Local copy keeps the RNG state in registers; using states[tid] directly would hit
+  // global memory on every draw.
   State local = states[tid];
-  
+
   const Real drift = (p.r - Real(0.5) * p.sigma * p.sigma) * p.T;
   const Real vol = p.sigma * d_sqrt(p.T);
 
@@ -53,8 +46,9 @@ __global__ void mc_european_kernel(MCParams<Real> p, State* states, int paths_pe
     acc += pay;
     acc2 += pay * pay;
   }
-  states[tid] = local;
+  states[tid] = local;  // the next launch continues this stream instead of replaying it
 
+  // One atomic per block instead of one per thread: atomics on a single address serialize.
   const Acc s = block_reduce_sum(acc);
   const Acc s2 = block_reduce_sum(acc2);
   if (threadIdx.x == 0) {

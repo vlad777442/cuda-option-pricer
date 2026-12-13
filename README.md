@@ -12,43 +12,39 @@ against a multithreaded CPU baseline, and profiled with Nsight Compute and Nsigh
 common/params.h        contract parameters, AoS/SoA option batches
 cpu/reference.h        CPU pricers (ground truth + baseline), geometric-Asian closed form
 bench/                 CUDA-event and wall-clock timers, DeviceBuffer, CUDA_CHECK
-kernels/device_math.cuh  float/double math overloads, Normal<Real>::draw, reductions (TODO)
-kernels/black_scholes.cuh  AoS and SoA kernels (TODO)
-kernels/mc_european.cuh    RNG init (done), MC European kernel (TODO)
-kernels/mc_asian.cuh       on-the-fly, path generation, payoff kernels (TODO)
+kernels/device_math.cuh    float/double math overloads, Normal<Real>::draw, warp/block reductions
+kernels/black_scholes.cuh  AoS and SoA Black-Scholes kernels
+kernels/mc_european.cuh    per-thread RNG init, MC European kernel
+kernels/mc_asian.cuh       on-the-fly kernel; stored-path generation and payoff kernels
 main.cu                experiments: timing, validation, reporting
 scripts/profile.sh     ncu / nsys recipes
 tests/cpu_test.cpp     checks the CPU references against known prices
 ```
-Find what's left to write: `grep -rn "TODO(you)" kernels/`
 
 ## Build and run
+Requires CUDA 12 or newer. CUDA 11.5 fails to compile `main.cu` with g++ 11 (an error in
+`std_function.h`); if an older `nvcc` comes first on your PATH, pass the newer one explicitly:
+`make NVCC=/usr/local/cuda-12.6/bin/nvcc`.
+
 ```bash
 make cpu_test && ./cpu_test          # CPU references against known values (no GPU needed)
-make                                 # needs nvcc; targets sm_86 (RTX A4500)
+make                                 # targets sm_86 (RTX A4500); override with ARCH=sm_80 etc.
 nvidia-smi                           # pick an idle GPU
 export CUDA_VISIBLE_DEVICES=0
 
-./pricer bs                          # n=16777216 by default; fp=64, pinned=1, block=128 ...
-./pricer mc_eu                       # rng=xorwow, fp=64, acc=real, paths=..., blocks_per_sm=...
+./pricer bs                          # n=16777216, fp=32, block=256, pinned=0
+./pricer mc_eu                       # paths=2^26, fp=32, acc=double, rng=philox, blocks_per_sm=16
 ./pricer convergence                 # error vs paths, 2^12 .. 2^28
 ./pricer mc_asian                    # steps=252 paths=1048576 stored=both|time|path|none
 CUDA_VISIBLE_DEVICES=0,1 ./pricer multi_gpu   # paths=268435456
 make FAST=1                          # --use_fast_math variant (re-check accuracy)
 make resources                       # registers and spills per kernel
+scripts/profile.sh check             # confirm Nsight Compute can read GPU counters
 ```
-Every experiment prints PASS/FAIL. Until you implement a kernel, it FAILs (zeros or a wrong price).
+Options are `key=value`: `fp=32|64`, `acc=real|double`, `rng=philox|xorwow`, `pinned=0|1`, `block=N`.
+Every experiment prints PASS/FAIL against the CPU reference or a closed-form price.
 
-## Order of work
-1. **Saturday:** run `scripts/profile.sh check` to confirm ncu works on this server.
-   Then write `bs_soa_kernel` and `bs_aos_kernel`, and pass `./pricer bs` in fp32 and fp64.
-   Profile both kernels and note DRAM GB/s and sectors per request.
-2. **Sunday:** write `warp_reduce_sum`, `block_reduce_sum`, `mc_european_kernel`, then
-   `mc_asian_onthefly_kernel`. Run the XORWOW vs Philox and fp32 vs fp64 experiments, and `convergence`.
-3. **Monday:** `gen_paths_kernel` + `asian_payoff_kernel` (time- vs path-major), `multi_gpu`,
-   `scripts/profile.sh timeline`. Fill in the results table. Stop coding Monday evening.
-
-## Results (fill these in from your own runs only)
+## Results
 Measured 2026-12-12 on RTX A4500 (GPU 0, idle), CUDA 12.6, 40 CPU threads. Defaults unless noted:
 fp32 math, fp64 accumulator, Philox, block=256, BS n=2^24, MC European 2^26 paths.
 
@@ -67,7 +63,7 @@ fp32 math, fp64 accumulator, Philox, block=256, BS n=2^24, MC European 2^26 path
 | 2 GPUs vs 1 GPU | 1.71x speedup, 86% efficiency (2^28 paths) |
 | `--use_fast_math` | BS and MC European: no change. Asian on-the-fly: 1.36x (2.25 → 1.65 ms). Prices change by < 1e-5 |
 
-## Notes for the interview
+## Key takeaways
 - **Memory-bound vs compute-bound.** Black-Scholes moves 28 B per option for a few dozen
   FLOPs, far left of the roofline ridge. Monte Carlo does ~tens of FLOPs per random number and
   touches almost no memory.
